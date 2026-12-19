@@ -110,11 +110,11 @@ Currently available for **Junior AI Engineer** and **Full Stack Developer** role
 
 <div align="center">
 
-<img width="49%" src="https://github-readme-stats.vercel.app/api?username=GouthamkumarG&show_icons=true&theme=tokyonight&hide_border=true&count_private=true&bg_color=0d1117&title_color=00d9ff&icon_color=00d9ff&text_color=ffffff"/>
-<img width="49%" src="https://github-readme-streak-stats.herokuapp.com/?user=GouthamkumarG&theme=tokyonight&hide_border=true&background=0d1117&ring=00d9ff&fire=ff6b6b&currStreakLabel=00d9ff"/>
+<img width="49%" src=".github/profile/cards/stats.svg?v=c509abd5713c"/>
+<img width="49%" src=".github/profile/cards/streak.svg?v=67c49409e7ed"/>
 
-<img width="49%" src="https://github-readme-stats.vercel.app/api/top-langs/?username=GouthamkumarG&theme=tokyonight&hide_border=true&layout=compact&bg_color=0d1117&title_color=00d9ff&text_color=ffffff"/>
-<img width="49%" src="https://github-readme-activity-graph.vercel.app/graph?username=GouthamkumarG&theme=react-dark&hide_border=true&bg_color=0d1117&color=00d9ff&line=00d9ff&point=ffffff"/>
+<img width="49%" src=".github/profile/cards/languages.svg?v=fddf27626d38"/>
+<img width="49%" src=".github/profile/cards/activity.svg?v=b3e46296feeb"/>
 
 </div>
 
