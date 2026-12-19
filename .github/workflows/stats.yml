@@ -1,0 +1,1375 @@
+name: Update GitHub Stats
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  push:
+    branches: [main]
+    paths:
+      - README.md
+      - .github/workflows/stats.yml
+
+permissions:
+  contents: write
+concurrency:
+  group: profile-stats
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.repository == 'GouthamkumarG/GouthamkumarG' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Prepare the chart and rank functions
+        run: |
+          mkdir -p .github/profile/cards
+          cat > .github/profile/chart.mts <<'END_OF_PROFILE_FILE'
+          // Plain-SVG line chart renderer.
+          // This replaces node-chartist, which spun up a jsdom browser window and
+          // re-evaluated the whole Chartist library on every request. The layout math
+          // (axis scaling, monotone cubic smoothing, label placement) follows
+          // Chartist 0.11 so the generated markup — and the `ct-*` classes that
+          // styles/graphStyle.ts targets — stay the same.
+
+          export interface ChartOptions {
+              width: number;
+              height: number;
+              axisX: {
+                  title: string;
+                  offset: number;
+                  labelOffset: { x: number; y: number };
+                  showGrid: boolean;
+              };
+              axisY: {
+                  title: string;
+                  offset: number;
+                  labelOffset: { x: number; y: number };
+                  showGrid: boolean;
+                  low: number;
+                  onlyInteger: boolean;
+                  scaleMinSpace: number;
+              };
+              chartPadding: { top: number; right: number; bottom: number; left: number };
+              showArea: boolean;
+          }
+
+          interface Bounds {
+              min: number;
+              max: number;
+              range: number;
+              values: number[];
+          }
+
+          interface Point {
+              x: number;
+              y: number;
+          }
+
+          type PathElement =
+              | { command: 'M' | 'L'; x: number; y: number }
+              | { command: 'C'; x1: number; y1: number; x2: number; y2: number; x: number; y: number };
+
+          const PRECISION = 8; // Chartist.precision
+          const PATH_ACCURACY = 3; // decimals kept in path `d` attributes
+          const EPSILON = 2.221e-16;
+
+          const escapeText = (text: string): string =>
+              text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+          const roundTo = (value: number, digits: number): number => {
+              const factor = Math.pow(10, digits);
+              return Math.round(value * factor) / factor;
+          };
+
+          // Smallest factor of an integer (Pollard's rho), used to pick integer step sizes.
+          const smallestFactor = (num: number): number => {
+              if (num === 1) return num;
+              if (num % 2 === 0) return 2;
+              const gcd = (p: number, q: number): number => (p % q === 0 ? q : gcd(q, p % q));
+              const f = (x: number) => x * x + 1;
+              let x1 = 2,
+                  x2 = 2,
+                  divisor: number;
+              do {
+                  x1 = f(x1) % num;
+                  x2 = f(f(x2)) % num;
+                  divisor = gcd(Math.abs(x1 - x2), num);
+              } while (divisor === 1);
+              return divisor;
+          };
+
+          // Pick a "nice" value scale and tick values for the Y axis.
+          const getBounds = (
+              axisLength: number,
+              high: number,
+              low: number,
+              scaleMinSpace: number,
+              onlyInteger: boolean,
+          ): Bounds => {
+              const project = (length: number, range: number) => (length / range) * axisLength;
+
+              const oom = Math.floor(Math.log(Math.abs(high - low)) / Math.LN10);
+              let step = Math.pow(10, oom);
+              let min = Math.floor(low / step) * step;
+              let max = Math.ceil(high / step) * step;
+              const range = max - min;
+
+              const scaleUp = project(step, range) < scaleMinSpace;
+              const factor = onlyInteger ? smallestFactor(range) : 0;
+
+              if (onlyInteger && project(1, range) >= scaleMinSpace) {
+                  step = 1;
+              } else if (onlyInteger && factor < step && project(factor, range) >= scaleMinSpace) {
+                  step = factor;
+              } else {
+                  for (let i = 0; ; i++) {
+                      if (scaleUp && project(step, range) <= scaleMinSpace) {
+                          step *= 2;
+                      } else if (!scaleUp && project(step / 2, range) >= scaleMinSpace) {
+                          step /= 2;
+                          if (onlyInteger && step % 1 !== 0) {
+                              step *= 2;
+                              break;
+                          }
+                      } else {
+                          break;
+                      }
+                      if (i > 1000) {
+                          throw new Error(
+                              'Exceeded maximum number of iterations while optimizing scale step!',
+                          );
+                      }
+                  }
+              }
+
+              step = Math.max(step, EPSILON);
+              const safeIncrement = (value: number, increment: number) => {
+                  if (value === (value += increment)) {
+                      value *= 1 + (increment > 0 ? EPSILON : -EPSILON);
+                  }
+                  return value;
+              };
+
+              while (min + step <= low) min = safeIncrement(min, step);
+              while (max - step >= high) max = safeIncrement(max, -step);
+
+              const values: number[] = [];
+              for (let i = min; i <= max; i = safeIncrement(i, step)) {
+                  const value = roundTo(i, PRECISION);
+                  if (value !== values[values.length - 1]) values.push(value);
+              }
+
+              return { min, max, range: max - min, values };
+          };
+
+          // Monotone cubic (Fritsch–Carlson) smoothing; falls back to straight lines for < 3 points.
+          const smoothPath = (points: Point[]): PathElement[] => {
+              if (points.length === 0) return [];
+              if (points.length <= 2) {
+                  return points.map((p, i) => ({ command: i === 0 ? 'M' : 'L', x: p.x, y: p.y }));
+              }
+
+              const n = points.length;
+              const xs = points.map((p) => p.x);
+              const ys = points.map((p) => p.y);
+              const dxs: number[] = [];
+              const dys: number[] = [];
+              const ds: number[] = [];
+              const ms: number[] = [];
+
+              for (let i = 0; i < n - 1; i++) {
+                  dys[i] = ys[i + 1] - ys[i];
+                  dxs[i] = xs[i + 1] - xs[i];
+                  ds[i] = dys[i] / dxs[i];
+              }
+
+              ms[0] = ds[0];
+              ms[n - 1] = ds[n - 2];
+              for (let i = 1; i < n - 1; i++) {
+                  if (ds[i] === 0 || ds[i - 1] === 0 || ds[i - 1] > 0 !== ds[i] > 0) {
+                      ms[i] = 0;
+                  } else {
+                      ms[i] =
+                          (3 * (dxs[i - 1] + dxs[i])) /
+                          ((2 * dxs[i] + dxs[i - 1]) / ds[i - 1] + (dxs[i] + 2 * dxs[i - 1]) / ds[i]);
+                      if (!isFinite(ms[i])) ms[i] = 0;
+                  }
+              }
+
+              const path: PathElement[] = [{ command: 'M', x: xs[0], y: ys[0] }];
+              for (let i = 0; i < n - 1; i++) {
+                  path.push({
+                      command: 'C',
+                      x1: xs[i] + dxs[i] / 3,
+                      y1: ys[i] + (ms[i] * dxs[i]) / 3,
+                      x2: xs[i + 1] - dxs[i] / 3,
+                      y2: ys[i + 1] - (ms[i + 1] * dxs[i]) / 3,
+                      x: xs[i + 1],
+                      y: ys[i + 1],
+                  });
+              }
+              return path;
+          };
+
+          const stringifyPath = (path: PathElement[], close = false): string => {
+              const r = (v: number) => roundTo(v, PATH_ACCURACY);
+              return (
+                  path
+                      .map((el) =>
+                          el.command === 'C'
+                              ? `C${r(el.x1)},${r(el.y1)},${r(el.x2)},${r(el.y2)},${r(el.x)},${r(el.y)}`
+                              : `${el.command}${r(el.x)},${r(el.y)}`,
+                      )
+                      .join('') + (close ? 'Z' : '')
+              );
+          };
+
+          // Render a single-series line chart as an `<svg>` string.
+          // @param options layout options (sizes, offsets, axis titles, grid / area toggles)
+          // @param labels  X axis labels, one per value
+          // @param values  Y values
+          export const createGraph = (options: ChartOptions, labels: string[], values: number[]): string => {
+              const { width, height, axisX, axisY, chartPadding: padding } = options;
+
+              // Drawing area: (x1, y1) is bottom-left, (x2, y2) is top-right.
+              const rect = {
+                  x1: padding.left + axisY.offset,
+                  x2: Math.max(width - padding.right, padding.left + axisY.offset + 1),
+                  y2: padding.top,
+                  y1: Math.max(height - padding.bottom - axisX.offset, padding.top + 1),
+              };
+              const xLength = rect.x2 - rect.x1;
+              const yLength = rect.y1 - rect.y2;
+
+              // Pad labels so every value has one.
+              const xLabels = labels.slice(0, values.length);
+              while (xLabels.length < values.length) xLabels.push('');
+
+              // X axis: evenly spaced steps stretched to the full width.
+              const stepLength = xLength / Math.max(1, xLabels.length - 1);
+              const projectX = (index: number) => stepLength * index;
+
+              // Y axis: auto-scaled from `low` to the highest value.
+              let high = values.length ? Math.max(...values) : -Number.MAX_VALUE;
+              let low = axisY.low;
+              if (high <= low) {
+                  if (low === 0) high = 1;
+                  else if (low < 0) high = 0;
+                  else if (high > 0) low = 0;
+                  else {
+                      high = 1;
+                      low = 0;
+                  }
+              }
+              const bounds = getBounds(yLength, high, low, axisY.scaleMinSpace, axisY.onlyInteger);
+              const projectY = (value: number) => (yLength * (value - bounds.min)) / bounds.range;
+
+              const grids: string[] = [];
+              const labelEls: string[] = [];
+
+              // X axis grid lines and labels
+              const xProjected = xLabels.map((_, i) => projectX(i));
+              xProjected.forEach((projected, i) => {
+                  const labelLength = xProjected[i + 1]
+                      ? xProjected[i + 1] - projected
+                      : Math.max(xLength - projected, 30);
+                  const position = rect.x1 + projected;
+                  if (axisX.showGrid) {
+                      grids.push(
+                          `<line x1="${position}" x2="${position}" y1="${rect.y2}" y2="${
+                              rect.y2 + yLength
+                          }" class="ct-grid ct-horizontal"></line>`,
+                      );
+                  }
+                  labelEls.push(
+                      `<text x="${position + axisX.labelOffset.x}" y="${
+                          rect.y1 + axisX.labelOffset.y + 20
+                      }" width="${labelLength}" height="${Math.max(
+                          0,
+                          axisX.offset - 10,
+                      )}" class="ct-label ct-horizontal ct-end">${escapeText(String(xLabels[i]))}</text>`,
+                  );
+              });
+
+              // Y axis grid lines and labels
+              const yProjected = bounds.values.map(projectY);
+              yProjected.forEach((projected, i) => {
+                  const labelLength = yProjected[i + 1]
+                      ? yProjected[i + 1] - projected
+                      : Math.max(yLength - projected, 30);
+                  const position = rect.y1 - projected;
+                  if (axisY.showGrid) {
+                      grids.push(
+                          `<line y1="${position}" y2="${position}" x1="${rect.x1}" x2="${
+                              rect.x1 + xLength
+                          }" class="ct-grid ct-vertical"></line>`,
+                      );
+                  }
+                  labelEls.push(
+                      `<text y="${position + axisY.labelOffset.y}" x="${
+                          rect.x1 - 10
+                      }" height="${labelLength}" width="${Math.max(
+                          0,
+                          axisY.offset - 10,
+                      )}" class="ct-label ct-vertical ct-start">${bounds.values[i]}</text>`,
+                  );
+              });
+
+              // Series: area (optional), line, then points
+              const points: Point[] = values.map((value, i) => ({
+                  x: rect.x1 + projectX(i),
+                  y: rect.y1 - projectY(value),
+              }));
+              const path = smoothPath(points);
+
+              const seriesEls: string[] = [];
+              if (options.showArea && path.length > 1) {
+                  const areaBase = rect.y1 - projectY(Math.max(Math.min(0, bounds.max), bounds.min));
+                  const first = points[0];
+                  const last = points[points.length - 1];
+                  const area: PathElement[] = [
+                      { command: 'M', x: first.x, y: areaBase },
+                      { command: 'L', x: first.x, y: first.y },
+                      ...path.slice(1),
+                      { command: 'L', x: last.x, y: areaBase },
+                  ];
+                  seriesEls.push(`<path d="${stringifyPath(area, true)}" class="ct-area"></path>`);
+              }
+              if (path.length) {
+                  seriesEls.push(`<path d="${stringifyPath(path)}" class="ct-line"></path>`);
+              }
+              points.forEach((p, i) => {
+                  seriesEls.push(
+                      `<line x1="${p.x}" y1="${p.y}" x2="${p.x + 0.01}" y2="${
+                          p.y
+                      }" class="ct-point" ct:value="${values[i]}"></line>`,
+                  );
+              });
+
+              // Axis titles
+              const xTitle = `<text class="ct-axis-title ct-label" x="${
+                  padding.left + axisY.offset + xLength / 2
+              }" y="${
+                  padding.top + yLength + axisX.offset
+              }" dominant-baseline="text-after-edge" text-anchor="middle">${escapeText(axisX.title)}</text>`;
+              const yTitleX = padding.left;
+              const yTitleY = padding.top + yLength / 2;
+              const yTitle = `<text class="ct-axis-title ct-label" x="${yTitleX}" y="${yTitleY}" transform="rotate(-90, ${yTitleX}, ${yTitleY})" dominant-baseline="hanging" text-anchor="middle">${escapeText(
+                  axisY.title,
+              )}</text>`;
+
+              return (
+                  `<svg xmlns:ct="http://gionkunz.github.com/chartist-js/ct" width="${width}" height="${height}" class="ct-chart-line">` +
+                  `<g class="ct-grids">${grids.join('')}</g>` +
+                  `<g><g class="ct-series ct-series-a">${seriesEls.join('')}</g></g>` +
+                  `<g class="ct-labels">${labelEls.join('')}</g>` +
+                  xTitle +
+                  yTitle +
+                  `</svg>`
+              );
+          };
+          END_OF_PROFILE_FILE
+          cat > .github/profile/rank.mjs <<'END_OF_PROFILE_FILE'
+          /**
+           * Calculates the exponential cdf.
+           *
+           * @param {number} x The value.
+           * @returns {number} The exponential cdf.
+           */
+          function exponential_cdf(x) {
+            return 1 - 2 ** -x;
+          }
+
+          /**
+           * Calculates the log normal cdf.
+           *
+           * @param {number} x The value.
+           * @returns {number} The log normal cdf.
+           */
+          function log_normal_cdf(x) {
+            // approximation
+            return x / (1 + x);
+          }
+
+          /**
+           * Calculates the users rank.
+           *
+           * @param {object} params Parameters on which the user's rank depends.
+           * @param {boolean} params.all_commits Whether `include_all_commits` was used.
+           * @param {number} params.commits Number of commits.
+           * @param {number} params.prs The number of pull requests.
+           * @param {number} params.issues The number of issues.
+           * @param {number} params.reviews The number of reviews.
+           * @param {number} params.repos Total number of repos.
+           * @param {number} params.stars The number of stars.
+           * @param {number} params.followers The number of followers.
+           * @returns {{ level: string, percentile: number }} The users rank.
+           */
+          function calculateRank({
+            all_commits,
+            commits,
+            prs,
+            issues,
+            reviews,
+            // eslint-disable-next-line no-unused-vars
+            repos, // unused
+            stars,
+            followers,
+          }) {
+            const COMMITS_MEDIAN = all_commits ? 1000 : 250,
+              COMMITS_WEIGHT = 2;
+            const PRS_MEDIAN = 50,
+              PRS_WEIGHT = 3;
+            const ISSUES_MEDIAN = 25,
+              ISSUES_WEIGHT = 1;
+            const REVIEWS_MEDIAN = 2,
+              REVIEWS_WEIGHT = 1;
+            const STARS_MEDIAN = 50,
+              STARS_WEIGHT = 4;
+            const FOLLOWERS_MEDIAN = 10,
+              FOLLOWERS_WEIGHT = 1;
+
+            const TOTAL_WEIGHT =
+              COMMITS_WEIGHT +
+              PRS_WEIGHT +
+              ISSUES_WEIGHT +
+              REVIEWS_WEIGHT +
+              STARS_WEIGHT +
+              FOLLOWERS_WEIGHT;
+
+            const THRESHOLDS = [1, 12.5, 25, 37.5, 50, 62.5, 75, 87.5, 100];
+            const LEVELS = ["S", "A+", "A", "A-", "B+", "B", "B-", "C+", "C"];
+
+            const rank =
+              1 -
+              (COMMITS_WEIGHT * exponential_cdf(commits / COMMITS_MEDIAN) +
+                PRS_WEIGHT * exponential_cdf(prs / PRS_MEDIAN) +
+                ISSUES_WEIGHT * exponential_cdf(issues / ISSUES_MEDIAN) +
+                REVIEWS_WEIGHT * exponential_cdf(reviews / REVIEWS_MEDIAN) +
+                STARS_WEIGHT * log_normal_cdf(stars / STARS_MEDIAN) +
+                FOLLOWERS_WEIGHT * log_normal_cdf(followers / FOLLOWERS_MEDIAN)) /
+                TOTAL_WEIGHT;
+
+            const level = LEVELS[THRESHOLDS.findIndex((t) => rank * 100 <= t)];
+
+            return { level, percentile: rank * 100 };
+          }
+
+          export { calculateRank };
+          export default calculateRank;
+          END_OF_PROFILE_FILE
+      - name: Load the original stats and streak artwork
+        run: |
+          cat > .github/profile/cards/stats.svg <<'END_OF_PROFILE_FILE'
+
+                <svg
+                  width="467"
+                  height="195"
+                  viewBox="0 0 467 195"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg"
+                  role="img"
+                  aria-labelledby="descId"
+                >
+                  <title id="titleId">Gouthamkumar Gorthi's GitHub Stats, Rank: C</title>
+                  <desc id="descId">Total Stars Earned: 0, Total Commits  (last year) : 38, Total PRs: 2, Total Issues: 0, Contributed to (last year): 0</desc>
+                  <style>
+                    .header {
+                      font: 600 18px 'Segoe UI', Ubuntu, Sans-Serif;
+                      fill: #00d9ff;
+                      animation: fadeInAnimation 0.8s ease-in-out forwards;
+                    }
+                    @supports(-moz-appearance: auto) {
+                      /* Selector detects Firefox */
+                      .header { font-size: 15.5px; }
+                    }
+          
+              .stat {
+                font: 600 14px 'Segoe UI', Ubuntu, "Helvetica Neue", Sans-Serif; fill: #ffffff;
+              }
+              @supports(-moz-appearance: auto) {
+                /* Selector detects Firefox */
+                .stat { font-size:12px; }
+              }
+              .stagger {
+                opacity: 0;
+                animation: fadeInAnimation 0.3s ease-in-out forwards;
+              }
+              .rank-text {
+                font: 800 24px 'Segoe UI', Ubuntu, Sans-Serif; fill: #ffffff;
+                animation: scaleInAnimation 0.3s ease-in-out forwards;
+              }
+              .rank-percentile-header {
+                font-size: 14px;
+              }
+              .rank-percentile-text {
+                font-size: 16px;
+              }
+    
+              .not_bold { font-weight: 400 }
+              .bold { font-weight: 700 }
+              .icon {
+                fill: #00d9ff;
+                display: block;
+              }
+
+              .rank-circle-rim {
+                stroke: #00d9ff;
+                fill: none;
+                stroke-width: 6;
+                opacity: 0.2;
+              }
+              .rank-circle {
+                stroke: #00d9ff;
+                stroke-dasharray: 250;
+                fill: none;
+                stroke-width: 6;
+                stroke-linecap: round;
+                opacity: 0.8;
+                transform-origin: -10px 8px;
+                transform: rotate(-90deg);
+                animation: rankAnimation 1s forwards ease-in-out;
+              }
+    
+              @keyframes rankAnimation {
+                from {
+                  stroke-dashoffset: 251.32741228718345;
+                }
+                to {
+                  stroke-dashoffset: 241.9299040869782;
+                }
+              }
+  
+  
+
+          
+                /* Animations */
+                @keyframes scaleInAnimation {
+                  from {
+                    transform: translate(-5px, 5px) scale(0);
+                  }
+                  to {
+                    transform: translate(-5px, 5px) scale(1);
+                  }
+                }
+                @keyframes fadeInAnimation {
+                  from {
+                    opacity: 0;
+                  }
+                  to {
+                    opacity: 1;
+                  }
+                }
+    
+          
+                  </style>
+
+        
+
+                  <rect
+                    data-testid="card-bg"
+                    x="0.5"
+                    y="0.5"
+                    rx="4.5"
+                    height="99%"
+                    stroke="#e4e2e2"
+                    width="466"
+                    fill="#0d1117"
+                    stroke-opacity="0"
+                  />
+
+        
+                <g
+                  data-testid="card-title"
+                  transform="translate(25, 35)"
+                >
+                  <g transform="translate(0, 0)">
+                <text
+                  x="0"
+                  y="0"
+                  class="header"
+                  data-testid="header"
+                >Gouthamkumar Gorthi's GitHub Stats</text>
+              </g>
+                </g>
+    
+
+                  <g
+                    data-testid="main-card-body"
+                    transform="translate(0, 55)"
+                  >
+          
+              <g data-testid="rank-circle"
+                    transform="translate(390.5, 47.5)">
+                  <circle class="rank-circle-rim" cx="-10" cy="8" r="40" />
+                  <circle class="rank-circle" cx="-10" cy="8" r="40" />
+                  <g class="rank-text">
+          
+                  <text x="-5" y="3" alignment-baseline="central" dominant-baseline="central" text-anchor="middle" data-testid="level-rank-icon">
+                    C
+                  </text>
+      
+                  </g>
+                </g>
+              <svg x="0" y="0">
+                <g transform="translate(0, 0)">
+              <g class="stagger" style="animation-delay: 450ms" transform="translate(25, 0)">
+      
+              <svg data-testid="icon" class="icon" viewBox="0 0 16 16" version="1.1" width="16" height="16">
+                <path fill-rule="evenodd" d="M8 .25a.75.75 0 01.673.418l1.882 3.815 4.21.612a.75.75 0 01.416 1.279l-3.046 2.97.719 4.192a.75.75 0 01-1.088.791L8 12.347l-3.766 1.98a.75.75 0 01-1.088-.79l.72-4.194L.818 6.374a.75.75 0 01.416-1.28l4.21-.611L7.327.668A.75.75 0 018 .25zm0 2.445L6.615 5.5a.75.75 0 01-.564.41l-3.097.45 2.24 2.184a.75.75 0 01.216.664l-.528 3.084 2.769-1.456a.75.75 0 01.698 0l2.77 1.456-.53-3.084a.75.75 0 01.216-.664l2.24-2.183-3.096-.45a.75.75 0 01-.564-.41L8 2.694v.001z"/>
+              </svg>
+  
+                <text class="stat  bold" x="25" y="12.5">Total Stars Earned:</text>
+                <text
+                  class="stat  bold"
+                  x="219.01"
+                  y="12.5"
+                  data-testid="stars"
+                >0</text>
+              </g>
+            </g><g transform="translate(0, 25)">
+              <g class="stagger" style="animation-delay: 600ms" transform="translate(25, 0)">
+      
+              <svg data-testid="icon" class="icon" viewBox="0 0 16 16" version="1.1" width="16" height="16">
+                <path fill-rule="evenodd" d="M1.643 3.143L.427 1.927A.25.25 0 000 2.104V5.75c0 .138.112.25.25.25h3.646a.25.25 0 00.177-.427L2.715 4.215a6.5 6.5 0 11-1.18 4.458.75.75 0 10-1.493.154 8.001 8.001 0 101.6-5.684zM7.75 4a.75.75 0 01.75.75v2.992l2.028.812a.75.75 0 01-.557 1.392l-2.5-1A.75.75 0 017 8.25v-3.5A.75.75 0 017.75 4z"/>
+              </svg>
+  
+                <text class="stat  bold" x="25" y="12.5">Total Commits (last year):</text>
+                <text
+                  class="stat  bold"
+                  x="219.01"
+                  y="12.5"
+                  data-testid="commits"
+                >38</text>
+              </g>
+            </g><g transform="translate(0, 50)">
+              <g class="stagger" style="animation-delay: 750ms" transform="translate(25, 0)">
+      
+              <svg data-testid="icon" class="icon" viewBox="0 0 16 16" version="1.1" width="16" height="16">
+                <path fill-rule="evenodd" d="M7.177 3.073L9.573.677A.25.25 0 0110 .854v4.792a.25.25 0 01-.427.177L7.177 3.427a.25.25 0 010-.354zM3.75 2.5a.75.75 0 100 1.5.75.75 0 000-1.5zm-2.25.75a2.25 2.25 0 113 2.122v5.256a2.251 2.251 0 11-1.5 0V5.372A2.25 2.25 0 011.5 3.25zM11 2.5h-1V4h1a1 1 0 011 1v5.628a2.251 2.251 0 101.5 0V5A2.5 2.5 0 0011 2.5zm1 10.25a.75.75 0 111.5 0 .75.75 0 01-1.5 0zM3.75 12a.75.75 0 100 1.5.75.75 0 000-1.5z"/>
+              </svg>
+  
+                <text class="stat  bold" x="25" y="12.5">Total PRs:</text>
+                <text
+                  class="stat  bold"
+                  x="219.01"
+                  y="12.5"
+                  data-testid="prs"
+                >2</text>
+              </g>
+            </g><g transform="translate(0, 75)">
+              <g class="stagger" style="animation-delay: 900ms" transform="translate(25, 0)">
+      
+              <svg data-testid="icon" class="icon" viewBox="0 0 16 16" version="1.1" width="16" height="16">
+                <path fill-rule="evenodd" d="M8 1.5a6.5 6.5 0 100 13 6.5 6.5 0 000-13zM0 8a8 8 0 1116 0A8 8 0 010 8zm9 3a1 1 0 11-2 0 1 1 0 012 0zm-.25-6.25a.75.75 0 00-1.5 0v3.5a.75.75 0 001.5 0v-3.5z"/>
+              </svg>
+  
+                <text class="stat  bold" x="25" y="12.5">Total Issues:</text>
+                <text
+                  class="stat  bold"
+                  x="219.01"
+                  y="12.5"
+                  data-testid="issues"
+                >0</text>
+              </g>
+            </g><g transform="translate(0, 100)">
+              <g class="stagger" style="animation-delay: 1050ms" transform="translate(25, 0)">
+      
+              <svg data-testid="icon" class="icon" viewBox="0 0 16 16" version="1.1" width="16" height="16">
+                <path fill-rule="evenodd" d="M2 2.5A2.5 2.5 0 014.5 0h8.75a.75.75 0 01.75.75v12.5a.75.75 0 01-.75.75h-2.5a.75.75 0 110-1.5h1.75v-2h-8a1 1 0 00-.714 1.7.75.75 0 01-1.072 1.05A2.495 2.495 0 012 11.5v-9zm10.5-1V9h-8c-.356 0-.694.074-1 .208V2.5a1 1 0 011-1h8zM5 12.25v3.25a.25.25 0 00.4.2l1.45-1.087a.25.25 0 01.3 0L8.6 15.7a.25.25 0 00.4-.2v-3.25a.25.25 0 00-.25-.25h-3.5a.25.25 0 00-.25.25z"/>
+              </svg>
+  
+                <text class="stat  bold" x="25" y="12.5">Contributed to (last year):</text>
+                <text
+                  class="stat  bold"
+                  x="219.01"
+                  y="12.5"
+                  data-testid="contribs"
+                >0</text>
+              </g>
+            </g>
+              </svg>
+  
+                  </g>
+                </svg>
+    
+          END_OF_PROFILE_FILE
+          cat > .github/profile/cards/streak.svg <<'END_OF_PROFILE_FILE'
+          <svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'
+                          style='isolation: isolate' viewBox='0 0 495 195' width='495px' height='195px' direction='ltr'>
+                  <style>
+                      @keyframes currstreak {
+                          0% { font-size: 3px; opacity: 0.2; }
+                          80% { font-size: 34px; opacity: 1; }
+                          100% { font-size: 28px; opacity: 1; }
+                      }
+                      @keyframes fadein {
+                          0% { opacity: 0; }
+                          100% { opacity: 1; }
+                      }
+                  </style>
+                  <defs>
+                      <clipPath id='outer_rectangle'>
+                          <rect width='495' height='195' rx='4.5'/>
+                      </clipPath>
+                      <mask id='mask_out_ring_behind_fire'>
+                          <rect width='495' height='195' fill='white'/>
+                          <ellipse id='mask-ellipse' cx='247.5' cy='32' rx='13' ry='18' fill='black'/>
+                      </mask>
+            
+                  </defs>
+                  <g clip-path='url(#outer_rectangle)'>
+                      <g style='isolation: isolate'>
+                          <rect stroke='#000000' stroke-opacity='0' fill='#0d1117' rx='4.5' x='0.5' y='0.5' width='494' height='194'/>
+                      </g>
+                      <g style='isolation: isolate'>
+                          <line x1='165' y1='28' x2='165' y2='170' vector-effect='non-scaling-stroke' stroke-width='1' stroke='#E4E2E2' stroke-linejoin='miter' stroke-linecap='square' stroke-miterlimit='3'/>
+                          <line x1='330' y1='28' x2='330' y2='170' vector-effect='non-scaling-stroke' stroke-width='1' stroke='#E4E2E2' stroke-linejoin='miter' stroke-linecap='square' stroke-miterlimit='3'/>
+                      </g>
+                      <g style='isolation: isolate'>
+                          <!-- Total Contributions big number -->
+                          <g transform='translate(82.5, 48)'>
+                              <text x='0' y='32' stroke-width='0' text-anchor='middle' fill='#70A5FD' stroke='none' font-family='"Segoe UI", Ubuntu, sans-serif' font-weight='700' font-size='28px' font-style='normal' style='opacity: 0; animation: fadein 0.5s linear forwards 0.6s'>
+                                  55
+                              </text>
+                          </g>
+
+                          <!-- Total Contributions label -->
+                          <g transform='translate(82.5, 84)'>
+                              <text x='0' y='32' stroke-width='0' text-anchor='middle' fill='#70A5FD' stroke='none' font-family='"Segoe UI", Ubuntu, sans-serif' font-weight='400' font-size='14px' font-style='normal' style='opacity: 0; animation: fadein 0.5s linear forwards 0.7s'>
+                                  Total Contributions
+                              </text>
+                          </g>
+
+                          <!-- Total Contributions range -->
+                          <g transform='translate(82.5, 114)'>
+                              <text x='0' y='32' stroke-width='0' text-anchor='middle' fill='#38BDAE' stroke='none' font-family='"Segoe UI", Ubuntu, sans-serif' font-weight='400' font-size='12px' font-style='normal' style='opacity: 0; animation: fadein 0.5s linear forwards 0.8s'>
+                                  Sep 20, 2024 - Present
+                              </text>
+                          </g>
+                      </g>
+                      <g style='isolation: isolate'>
+                          <!-- Current Streak label -->
+                          <g transform='translate(247.5, 108)'>
+                              <text x='0' y='32' stroke-width='0' text-anchor='middle' fill='#00d9ff' stroke='none' font-family='"Segoe UI", Ubuntu, sans-serif' font-weight='700' font-size='14px' font-style='normal' style='opacity: 0; animation: fadein 0.5s linear forwards 0.9s'>
+                                  Current Streak
+                              </text>
+                          </g>
+
+                          <!-- Current Streak range -->
+                          <g transform='translate(247.5, 145)'>
+                              <text x='0' y='21' stroke-width='0' text-anchor='middle' fill='#38BDAE' stroke='none' font-family='"Segoe UI", Ubuntu, sans-serif' font-weight='400' font-size='12px' font-style='normal' style='opacity: 0; animation: fadein 0.5s linear forwards 0.9s'>
+                                  Dec 16
+                              </text>
+                          </g>
+
+                          <!-- Ring around number -->
+                          <g mask='url(#mask_out_ring_behind_fire)'>
+                              <circle cx='247.5' cy='71' r='40' fill='none' stroke='#00d9ff' stroke-width='5' style='opacity: 0; animation: fadein 0.5s linear forwards 0.4s'></circle>
+                          </g>
+                          <!-- Fire icon -->
+                          <g transform='translate(247.5, 19.5)' stroke-opacity='0' style='opacity: 0; animation: fadein 0.5s linear forwards 0.6s'>
+                              <path d='M -12 -0.5 L 15 -0.5 L 15 23.5 L -12 23.5 L -12 -0.5 Z' fill='none'/>
+                              <path d='M 1.5 0.67 C 1.5 0.67 2.24 3.32 2.24 5.47 C 2.24 7.53 0.89 9.2 -1.17 9.2 C -3.23 9.2 -4.79 7.53 -4.79 5.47 L -4.76 5.11 C -6.78 7.51 -8 10.62 -8 13.99 C -8 18.41 -4.42 22 0 22 C 4.42 22 8 18.41 8 13.99 C 8 8.6 5.41 3.79 1.5 0.67 Z M -0.29 19 C -2.07 19 -3.51 17.6 -3.51 15.86 C -3.51 14.24 -2.46 13.1 -0.7 12.74 C 1.07 12.38 2.9 11.53 3.92 10.16 C 4.31 11.45 4.51 12.81 4.51 14.2 C 4.51 16.85 2.36 19 -0.29 19 Z' fill='#ff6b6b' stroke-opacity='0'/>
+                          </g>
+
+                          <!-- Current Streak big number -->
+                          <g transform='translate(247.5, 48)'>
+                              <text x='0' y='32' stroke-width='0' text-anchor='middle' fill='#BF91F3' stroke='none' font-family='"Segoe UI", Ubuntu, sans-serif' font-weight='700' font-size='28px' font-style='normal' style='animation: currstreak 0.6s linear forwards'>
+                                  0
+                              </text>
+                          </g>
+
+                      </g>
+                      <g style='isolation: isolate'>
+                          <!-- Longest Streak big number -->
+                          <g transform='translate(412.5, 48)'>
+                              <text x='0' y='32' stroke-width='0' text-anchor='middle' fill='#70A5FD' stroke='none' font-family='"Segoe UI", Ubuntu, sans-serif' font-weight='700' font-size='28px' font-style='normal' style='opacity: 0; animation: fadein 0.5s linear forwards 1.2s'>
+                                  2
+                              </text>
+                          </g>
+
+                          <!-- Longest Streak label -->
+                          <g transform='translate(412.5, 84)'>
+                              <text x='0' y='32' stroke-width='0' text-anchor='middle' fill='#70A5FD' stroke='none' font-family='"Segoe UI", Ubuntu, sans-serif' font-weight='400' font-size='14px' font-style='normal' style='opacity: 0; animation: fadein 0.5s linear forwards 1.3s'>
+                                  Longest Streak
+                              </text>
+                          </g>
+
+                          <!-- Longest Streak range -->
+                          <g transform='translate(412.5, 114)'>
+                              <text x='0' y='32' stroke-width='0' text-anchor='middle' fill='#38BDAE' stroke='none' font-family='"Segoe UI", Ubuntu, sans-serif' font-weight='400' font-size='12px' font-style='normal' style='opacity: 0; animation: fadein 0.5s linear forwards 1.4s'>
+                                  Oct 22, 2024 - Oct 23, 2024
+                              </text>
+                          </g>
+                      </g>
+            
+                  </g>
+              </svg>
+          END_OF_PROFILE_FILE
+      - name: Load the original language and graph artwork
+        run: |
+          cat > .github/profile/cards/languages.svg <<'END_OF_PROFILE_FILE'
+
+                <svg
+                  width="300"
+                  height="115"
+                  viewBox="0 0 300 115"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg"
+                  role="img"
+                  aria-labelledby="descId"
+                >
+                  <title id="titleId"></title>
+                  <desc id="descId"></desc>
+                  <style>
+                    .header {
+                      font: 600 18px 'Segoe UI', Ubuntu, Sans-Serif;
+                      fill: #00d9ff;
+                      animation: fadeInAnimation 0.8s ease-in-out forwards;
+                    }
+                    @supports(-moz-appearance: auto) {
+                      /* Selector detects Firefox */
+                      .header { font-size: 15.5px; }
+                    }
+          
+              @keyframes slideInAnimation {
+                from {
+                  width: 0;
+                }
+                to {
+                  width: calc(100%-100px);
+                }
+              }
+              @keyframes growWidthAnimation {
+                from {
+                  width: 0;
+                }
+                to {
+                  width: 100%;
+                }
+              }
+              .stat {
+                font: 600 14px 'Segoe UI', Ubuntu, "Helvetica Neue", Sans-Serif; fill: #ffffff;
+              }
+              @supports(-moz-appearance: auto) {
+                /* Selector detects Firefox */
+                .stat { font-size:12px; }
+              }
+              .bold { font-weight: 700 }
+              .lang-name {
+                font: 400 11px "Segoe UI", Ubuntu, Sans-Serif;
+                fill: #ffffff;
+              }
+              .stagger {
+                opacity: 0;
+                animation: fadeInAnimation 0.3s ease-in-out forwards;
+              }
+              #rect-mask rect{
+                animation: slideInAnimation 1s ease-in-out forwards;
+              }
+              .lang-progress{
+                animation: growWidthAnimation 0.6s ease-in-out forwards;
+              }
+    
+
+          
+                /* Animations */
+                @keyframes scaleInAnimation {
+                  from {
+                    transform: translate(-5px, 5px) scale(0);
+                  }
+                  to {
+                    transform: translate(-5px, 5px) scale(1);
+                  }
+                }
+                @keyframes fadeInAnimation {
+                  from {
+                    opacity: 0;
+                  }
+                  to {
+                    opacity: 1;
+                  }
+                }
+    
+          
+                  </style>
+
+        
+
+                  <rect
+                    data-testid="card-bg"
+                    x="0.5"
+                    y="0.5"
+                    rx="4.5"
+                    height="99%"
+                    stroke="#e4e2e2"
+                    width="299"
+                    fill="#0d1117"
+                    stroke-opacity="0"
+                  />
+
+        
+                <g
+                  data-testid="card-title"
+                  transform="translate(25, 35)"
+                >
+                  <g transform="translate(0, 0)">
+                <text
+                  x="0"
+                  y="0"
+                  class="header"
+                  data-testid="header"
+                >Most Used Languages</text>
+              </g>
+                </g>
+    
+
+                  <g
+                    data-testid="main-card-body"
+                    transform="translate(0, 55)"
+                  >
+          
+              <svg data-testid="lang-items" x="25">
+      
+  
+                <mask id="rect-mask">
+                    <rect x="0" y="0" width="250" height="8" fill="white" rx="5"/>
+                  </mask>
+          <rect mask="url(#rect-mask)" data-testid="lang-progress" x="0" y="0" width="250" height="8" fill="#3572A5"/>
+          <g transform="translate(0, 25)"><g class="stagger" style="animation-delay: 450ms"><circle cx="5" cy="6" r="5" fill="#3572A5"/><text data-testid="lang-name" x="15" y="10" class='lang-name'>Python 100.00%</text></g></g>
+          </svg>
+  
+                  </g>
+                </svg>
+    
+          END_OF_PROFILE_FILE
+          cat > .github/profile/cards/activity.svg <<'END_OF_PROFILE_FILE'
+
+              <svg
+                  width="1200"
+                  height="420"
+                  viewBox="0 0 1200 420"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg">
+                      <rect xmlns="http://www.w3.org/2000/svg" data-testid="card_bg" id="cardBg"
+                      x="0" y="0" rx="0" height="100%" stroke="#E4E2E2" fill-opacity="1"
+                      width="100%" fill="#0d1117" stroke-opacity="1" style="stroke:#0000; stroke-width:1;"/>
+
+                      <style>
+                          body {
+                              font: 600 18px 'Segoe UI', Ubuntu, Sans-Serif;
+                          }
+                          .header {
+                              font: 600 20px 'Segoe UI', Ubuntu, Sans-Serif;
+                              text-align: center;
+                              color: #00d9ff;
+                              margin-top: 20px;
+                          }
+                          svg {
+                              font: 600 18px 'Segoe UI', Ubuntu, Sans-Serif;
+                              user-select: none;
+                          }
+                
+              .ct-label {
+                fill: #00d9ff;
+                color: #00d9ff;
+                font-size: .75rem;
+                line-height: 1;
+              }
+
+              .ct-grid-background,
+              .ct-line {
+                fill: none;
+              }
+
+              .ct-chart-bar .ct-label,
+              .ct-chart-line .ct-label {
+                display: block;
+                display: -webkit-box;
+                display: -moz-box;
+                display: -ms-flexbox;
+                display: -webkit-flex;
+                display: flex;
+              }
+
+              .ct-label.ct-horizontal.ct-start {
+                -webkit-box-align: flex-end;
+                -webkit-align-items: flex-end;
+                -ms-flex-align: flex-end;
+                align-items: flex-end;
+                -webkit-box-pack: flex-start;
+                -webkit-justify-content: flex-start;
+                -ms-flex-pack: flex-start;
+                justify-content: flex-start;
+                text-align: left;
+                text-anchor: start;
+              }
+
+              .ct-label.ct-horizontal.ct-end {
+                -webkit-box-align: flex-start;
+                -webkit-align-items: flex-start;
+                -ms-flex-align: flex-start;
+                align-items: flex-start;
+                -webkit-box-pack: flex-start;
+                -webkit-justify-content: flex-start;
+                -ms-flex-pack: flex-start;
+                justify-content: flex-start;
+                text-align: left;
+                text-anchor: start;
+              }
+
+              .ct-label.ct-vertical.ct-start {
+                -webkit-box-align: flex-end;
+                -webkit-align-items: flex-end;
+                -ms-flex-align: flex-end;
+                align-items: flex-end;
+                -webkit-box-pack: flex-end;
+                -webkit-justify-content: flex-end;
+                -ms-flex-pack: flex-end;
+                justify-content: flex-end;
+                text-align: right;
+                text-anchor: end;
+              }
+
+              .ct-label.ct-vertical.ct-end {
+                -webkit-box-align: flex-end;
+                -webkit-align-items: flex-end;
+                -ms-flex-align: flex-end;
+                align-items: flex-end;
+                -webkit-box-pack: flex-start;
+                -webkit-justify-content: flex-start;
+                -ms-flex-pack: flex-start;
+                justify-content: flex-start;
+                text-align: left;
+                text-anchor: start;
+              }
+
+              .ct-grid {
+                stroke: #00d9ff;
+                stroke-width: 1px;
+                stroke-opacity: 0.3;
+                stroke-dasharray: 2px;
+              }
+
+              .ct-point {
+                stroke-width: 10px;
+                stroke-linecap: round;
+                stroke: #ffffff;
+                animation: blink 1s ease-in-out forwards;
+              }
+
+              .ct-line {
+                stroke-width: 4px;
+                stroke-dasharray: 5000;
+                stroke-dashoffset: 5000;
+                stroke: #00d9ff;
+                animation: dash 5s ease-in-out forwards;
+              }
+
+              .ct-area {
+                stroke: none;
+                fill-opacity: 0.1;
+              }
+
+              .ct-series-a .ct-area,
+              .ct-series-a .ct-slice-pie {
+                fill: #5bcdec;
+              }
+
+              .ct-label .ct-horizontal {
+                transform: rotate(-90deg)
+              }
+    
+                
+                  @keyframes blink {
+                      from {
+                          opacity: 0;
+                          transform:translateX(-20px); 
+                      }
+                      to {
+                          opacity:1;
+                          transform: translateX(0);
+                      }
+                  }
+    
+                
+                  @keyframes dash {
+                      to {
+                          stroke-dashoffset: 0;
+                      }
+                  }
+    
+    
+                      </style>
+
+                      <foreignObject x="0" y="0" width="1200" height="50">
+                          <h1 xmlns="http://www.w3.org/1999/xhtml" class="header">
+                              Gouthamkumar Gorthi's Contribution Graph
+                          </h1>
+                      </foreignObject>
+                      <svg xmlns:ct="http://gionkunz.github.com/chartist-js/ct"></svg>
+              </svg>
+          END_OF_PROFILE_FILE
+      - name: Prepare the GitHub data updater
+        run: |
+          cat > .github/profile/update.mjs <<'END_OF_PROFILE_FILE'
+          import { createHash } from 'node:crypto';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { calculateRank } from './rank.mjs';
+          import { createGraph } from './chart.mts';
+
+          const login = 'GouthamkumarG';
+          const day = 86400000;
+          const iso = ms => new Date(ms).toISOString().slice(0, 10);
+          const escape = s => s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+          const file = path => new URL(path, import.meta.url);
+          const read = path => readFileSync(file(path),'utf8');
+
+          async function query(fields, vars = {}, types = '') {
+            const res = await fetch('https://api.github.com/graphql', {
+              method: 'POST', signal: AbortSignal.timeout(30000),
+              headers: {Authorization:'Bearer ' + process.env.GH_TOKEN, 'Content-Type':'application/json'},
+              body: JSON.stringify({query:'query($login:String!'+types+'){user(login:$login){'+fields+'}}',
+                variables:{login,...vars}})
+            });
+            if (!res.ok) throw Error('GitHub HTTP ' + res.status);
+            const result = await res.json();
+            if (result.errors || !result.data?.user) throw Error(JSON.stringify(result.errors || 'Missing GitHub data'));
+            return result.data.user;
+          }
+
+          export async function collect() {
+            const user = await query(`createdAt followers {totalCount} pullRequests(first:1){totalCount}
+              issues(first:1){totalCount}
+              contributionsCollection {totalCommitContributions totalPullRequestReviewContributions}
+              repositoriesContributedTo(first:1,contributionTypes:[COMMIT,ISSUE,PULL_REQUEST,REPOSITORY]){totalCount}`);
+            const profile = {created:user.createdAt.slice(0,10), stars:0, followers:user.followers.totalCount,
+              prs:user.pullRequests.totalCount, issues:user.issues.totalCount,
+              commits:user.contributionsCollection.totalCommitContributions,
+              reviews:user.contributionsCollection.totalPullRequestReviewContributions,
+              contribs:user.repositoriesContributedTo.totalCount, days:{}, languages:[]};
+            const langs = new Map();
+            let after = null;
+            do {
+              const {repositories} = await query(`repositories(first:50,after:$after,privacy:PUBLIC,
+                ownerAffiliations:[OWNER],isFork:false) {
+                  pageInfo {hasNextPage endCursor}
+                  nodes {name stargazerCount languages(first:100,orderBy:{field:SIZE,direction:DESC}){
+                    edges {size node {name color}}}}
+                }`, {after},', $after:String');
+              for (const r of repositories.nodes) {
+                profile.stars += r.stargazerCount;
+                if (r.name.toLowerCase() === login.toLowerCase()) continue;
+                for (const {size,node} of r.languages.edges) {
+                  const prev = langs.get(node.name)?.size || 0;
+                  langs.set(node.name,{name:node.name,color:node.color || '#888888',size:prev + size});
+                }
+              }
+              after = repositories.pageInfo.hasNextPage ? repositories.pageInfo.endCursor : null;
+            } while (after);
+            profile.languages = [...langs.values()].sort((a,b)=>b.size-a.size || a.name.localeCompare(b.name)).slice(0,5);
+            const now = new Date();
+            for (let year = Number(profile.created.slice(0,4)); year <= now.getUTCFullYear(); year++) {
+              const from = year+'-01-01T00:00:00Z';
+              const to = year === now.getUTCFullYear() ? now.toISOString() : year+'-12-31T23:59:59Z';
+              const {contributionsCollection:c} = await query(`contributionsCollection(from:$from,to:$to) {
+                contributionCalendar {weeks {contributionDays {date contributionCount}}}
+              }`,{from,to},', $from:DateTime!, $to:DateTime!');
+              for (const w of c.contributionCalendar.weeks) for (const d of w.contributionDays) {
+                if (d.date >= profile.created && d.date <= to.slice(0,10)) profile.days[d.date] = d.contributionCount;
+              }
+            }
+            if (!(iso(now) in profile.days)) throw Error('Missing current contribution calendar');
+            return profile;
+          }
+
+          function replace(s, re, fn) {
+            if (!re.test(s)) throw Error('Missing SVG or README field: '+re);
+            return s.replace(re,fn);
+          }
+          function stats(s,d) {
+            const rank = calculateRank({...d,all_commits:false});
+            for (const id of ['stars','commits','prs','issues','contribs','reviews','followers']) {
+              if (!Number.isSafeInteger(d[id]) || d[id]<0) throw Error('Missing '+id);
+              if (['reviews','followers'].includes(id)) continue;
+              s = replace(s,new RegExp('(data-testid="'+id+'"\\s*>)[^<]+'),(_,open)=>open+d[id]);
+            }
+            s = replace(s,/(data-testid="level-rank-icon">\s*)\S+/,(_,tag)=>tag+rank.level);
+            s = replace(s,/(Rank: )[^<]+/,(_,tag)=>tag+rank.level);
+            s = replace(s,/(@keyframes rankAnimation[\s\S]*?\bto\s*\{\s*stroke-dashoffset: )[\d.]+/,(_,tag)=>tag+80*Math.PI*rank.percentile/100);
+            return replace(s,/(<desc id="descId">)[^<]*/,(_,tag)=>tag+`Total Stars Earned: ${d.stars}, Total Commits  (last year) : ${d.commits}, Total PRs: ${d.prs}, Total Issues: ${d.issues}, Contributed to (last year): ${d.contribs}`);
+          }
+
+          function streak(s,dates,values,created) {
+            let best=0, bestEnd=0, run=0, end=0;
+            for (let i=0;i<dates.length;i++) {
+              if (values[i]) {run++; end=i;} else if(i<dates.length-1) run=0;
+              if (run>best) {best=run;bestEnd=i;}
+            }
+            const fmt = (date,full=false)=>new Date(date+'T00:00:00Z').toLocaleDateString('en-US',
+              {timeZone:'UTC',month:'short',day:'numeric',year:full || date.slice(0,4)!==dates.at(-1).slice(0,4)?'numeric':undefined});
+            const span = (n,i)=>!n ? fmt(dates.at(-1)) : n===1 ? fmt(dates[i]) : fmt(dates[i-n+1])+' - '+fmt(dates[i]);
+            const fields = {'Total Contributions big number':values.reduce((a,b)=>a+b,0),
+              'Total Contributions range':fmt(created,true)+' - Present','Current Streak big number':run,
+              'Current Streak range':span(run,end),'Longest Streak big number':best,'Longest Streak range':span(best,bestEnd)};
+            for (const [key,v] of Object.entries(fields))
+              s=replace(s,new RegExp('(<!-- '+key+' -->[\\s\\S]*?<text[^>]*>\\s*)[^<]*?(?=\\s*</text>)'),(_,open)=>open+v);
+            return s;
+          }
+
+          function languages(s,langs) {
+            const total=langs.reduce((a,b)=>a+b.size,0);
+            const height=115+25*Math.max(0,Math.ceil(langs.length/2)-1);
+            let x=0, bars='', labels='';
+            for (const [i,lang] of langs.entries()) {
+              if (!/^#[0-9a-f]{6}$/i.test(lang.color) || !(lang.size>0)) throw Error('Invalid language data');
+              const pct=lang.size/total, width=250*pct;
+              bars+=`<rect mask="url(#rect-mask)" data-testid="lang-progress" x="${x}" y="0" width="${width}" height="8" fill="${lang.color}"/>\n`;
+              const label=escape(lang.name)+' '+(100*pct).toFixed(2)+'%';
+              const fit=label.length>18 ? ' textLength="103" lengthAdjust="spacingAndGlyphs"' : '';
+              labels+=`<g transform="translate(${i%2*130}, ${25+Math.floor(i/2)*25})"><g class="stagger" style="animation-delay: ${450+i*150}ms"><circle cx="5" cy="6" r="5" fill="${lang.color}"/><text data-testid="lang-name" x="15" y="10" class='lang-name'${fit}>${label}</text></g></g>\n`;
+              x+=width;
+            }
+            if (!langs.length) labels='<text class="lang-name" y="28">No detected languages</text>';
+            s=s.replace(/height="\d+"/,'height="'+height+'"').replace(/viewBox="0 0 300 \d+"/,'viewBox="0 0 300 '+height+'"');
+            return replace(s,/(<\/mask>)[\s\S]*?(?=<\/svg>)/,(_,tag)=>tag+'\n'+bars+labels);
+          }
+
+          function activity(s,dates,values) {
+            const options={width:1200,height:420,showArea:false,
+              axisX:{title:'Days',offset:50,labelOffset:{x:-4.5,y:0},showGrid:true},
+              axisY:{title:'Contributions',offset:70,labelOffset:{x:0,y:4.5},low:0,onlyInteger:true,scaleMinSpace:20,showGrid:true},
+              chartPadding:{top:80,right:50,bottom:20,left:20}};
+            const inner=createGraph(options,dates.slice(-31).map(date=>String(Number(date.slice(-2)))),values.slice(-31));
+            return replace(s,/<svg xmlns:ct=[\s\S]*?<\/svg>/,()=>inner);
+          }
+
+          export function render(d) {
+            const dates=Object.keys(d.days).filter(date=>date>=d.created).sort();
+            const values=dates.map(date=>d.days[date]);
+            if (!dates.length || dates[0]!==d.created || dates.some((date,i)=>date!==iso(Date.parse(d.created)+i*day)
+              || !Number.isSafeInteger(values[i]) || values[i]<0)) throw Error('Incomplete calendar');
+            const paths=['stats','streak','languages','activity'].map(name=>'cards/'+name+'.svg');
+            const cards=[stats(read(paths[0]),d),streak(read(paths[1]),dates,values,d.created),
+              languages(read(paths[2]),d.languages),activity(read(paths[3]),dates,values)];
+            let md=read('../../README.md');
+            // Migrate only the four known image sources, leaving the rest of the README intact.
+            const original=[
+              "https://github-readme-stats.vercel.app/api?username=GouthamkumarG&show_icons=true&theme=tokyonight&hide_border=true&count_private=true&bg_color=0d1117&title_color=00d9ff&icon_color=00d9ff&text_color=ffffff",
+              "https://github-readme-streak-stats.herokuapp.com/?user=GouthamkumarG&theme=tokyonight&hide_border=true&background=0d1117&ring=00d9ff&fire=ff6b6b&currStreakLabel=00d9ff",
+              "https://github-readme-stats.vercel.app/api/top-langs/?username=GouthamkumarG&theme=tokyonight&hide_border=true&layout=compact&bg_color=0d1117&title_color=00d9ff&text_color=ffffff",
+              "https://github-readme-activity-graph.vercel.app/graph?username=GouthamkumarG&theme=react-dark&hide_border=true&bg_color=0d1117&color=00d9ff&line=00d9ff&point=ffffff"
+          ];
+            for (const [i,url] of original.entries()) {
+              const old='src="'+url+'"';
+              if (md.includes(old)) {
+                if (md.split(old).length!==2) throw Error('Duplicate image URL');
+                md=md.replace(old,'src=".github/profile/'+paths[i]+'?v=000000000000"');
+              }
+            }
+            return {files:paths.map((path,i)=>{
+              const src='.github/profile/'+path;
+              const v=createHash('sha256').update(cards[i]).digest('hex').slice(0,12);
+              md=replace(md,new RegExp('src="'+src.replaceAll('.','\\.')+'\\?v=[a-f0-9]{12}"'),()=>'src="'+src+'?v='+v+'"');
+              return [path,cards[i]];
+            }),md};
+          }
+
+          if (import.meta.main) {
+            if (!process.env.GH_TOKEN) throw Error('GH_TOKEN is required');
+            const {files,md}=render(await collect());
+            for (const [path,content] of [...files,['../../README.md',md]]) {
+              if (read(path)!==content) writeFileSync(file(path),content);
+            }
+          }
+          END_OF_PROFILE_FILE
+      - name: Refresh the four original cards
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/profile/update.mjs
+      - name: Save only changed cards and image URLs
+        run: |
+          git add -- README.md .github/profile/cards/{stats,streak,languages,activity}.svg
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Refresh GitHub Stats cards'
+          git push origin HEAD:main
+
+# Stats and language cards and rank function - https://github.com/anuraghazra/github-readme-stats
+# MIT License
+
+# Copyright (c) 2020 Anurag Hazra
+
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+# Streak card - https://github.com/DenverCoder1/github-readme-streak-stats
+# MIT License
+
+# Copyright (c) 2020 Jonah Lawrence
+
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+# Activity card and createChart.ts - https://github.com/Ashutosh00710/github-readme-activity-graph
+# MIT License
+
+# Copyright (c) 2020 Ashutosh Dwivedi
+
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
