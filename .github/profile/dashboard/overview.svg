@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="356" viewBox="0 0 960 356" role="img">
+<title>257 unique commits, 8 repositories with commits, 54 pull requests, 53 merged, 75 days with commits.</title>
+<defs><linearGradient id="bg" x2="1" y2=".6"><stop stop-color="#0e1a2a"/><stop offset="1" stop-color="#101320"/></linearGradient>
+<linearGradient id="bar" x1="0" y1="1" x2=".2" y2="0"><stop stop-color="#7971f6"/><stop offset="1" stop-color="#2ce0ed"/></linearGradient></defs>
+<style>
+text{font-family:"Segoe UI",Arial,sans-serif}.num{font-variant-numeric:tabular-nums;animation:arrive .65s ease-out backwards}
+@keyframes arrive{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){.num{animation:none}.trail{display:none}}
+</style>
+<rect x="1" y="1" width="958" height="354" rx="18" fill="url(#bg)" stroke="#293849" stroke-width="2"/>
+<rect x="32" y="28" width="5" height="21" rx="2" fill="#30e0f6"/>
+<text x="49" y="46" text-anchor="start" font-size="23" fill="#f0f6fc" font-weight="650" >Engineering activity</text>
+<text x="926" y="44" text-anchor="end" font-size="15" fill="#a5bbd2" font-weight="600" letter-spacing="1.3">PUBLIC + AUTHORIZED PRIVATE</text>
+<text x="33" y="76" text-anchor="start" font-size="17" fill="#a5bbd2" font-weight="500" >All available history   /   GitHub member since Sep 2024</text>
+<text x="33" y="144" text-anchor="start" font-size="45" fill="#30e0f6" font-weight="700" class="num" style="animation-delay:0ms">257</text>
+<text x="33" y="177" text-anchor="start" font-size="18" fill="#a5bbd2" font-weight="500" >Unique commits</text>
+<rect x="244" y="103" width="1" height="78" rx="0" fill="#304255"/>
+<text x="262" y="144" text-anchor="start" font-size="45" fill="#f0f6fc" font-weight="700" class="num" style="animation-delay:85ms">8</text>
+<text x="262" y="177" text-anchor="start" font-size="18" fill="#a5bbd2" font-weight="500" >Repos contributed to</text>
+<rect x="473" y="103" width="1" height="78" rx="0" fill="#304255"/>
+<text x="491" y="144" text-anchor="start" font-size="45" fill="#f0f6fc" font-weight="700" class="num" style="animation-delay:170ms">54</text>
+<text x="491" y="177" text-anchor="start" font-size="18" fill="#a5bbd2" font-weight="500" >Pull requests</text>
+<rect x="702" y="103" width="1" height="78" rx="0" fill="#304255"/>
+<text x="720" y="144" text-anchor="start" font-size="45" fill="#f0f6fc" font-weight="700" class="num" style="animation-delay:255ms">75</text>
+<text x="720" y="177" text-anchor="start" font-size="18" fill="#a5bbd2" font-weight="500" >Days with commits</text>
+<rect x="33" y="201" width="894" height="1" rx="0" fill="#304255"/>
+<text x="33" y="237" text-anchor="start" font-size="17" fill="#a5bbd2" font-weight="500" >PRs merged</text>
+<text x="218" y="237" text-anchor="end" font-size="21" fill="#bb9bff" font-weight="650" >53</text>
+<text x="262" y="237" text-anchor="start" font-size="17" fill="#a5bbd2" font-weight="500" >PRs reviewed</text>
+<text x="447" y="237" text-anchor="end" font-size="21" fill="#bb9bff" font-weight="650" >0</text>
+<text x="491" y="237" text-anchor="start" font-size="17" fill="#a5bbd2" font-weight="500" >Issues opened</text>
+<text x="676" y="237" text-anchor="end" font-size="21" fill="#bb9bff" font-weight="650" >0</text>
+<text x="720" y="237" text-anchor="start" font-size="17" fill="#a5bbd2" font-weight="500" >Issues closed¹</text>
+<text x="905" y="237" text-anchor="end" font-size="21" fill="#bb9bff" font-weight="650" >0</text>
+<text x="33" y="275" text-anchor="start" font-size="17" fill="#a5bbd2" font-weight="500" >Stars received</text>
+<text x="218" y="275" text-anchor="end" font-size="21" fill="#bb9bff" font-weight="650" >0</text>
+<text x="262" y="275" text-anchor="start" font-size="17" fill="#a5bbd2" font-weight="500" >Forks received</text>
+<text x="447" y="275" text-anchor="end" font-size="21" fill="#bb9bff" font-weight="650" >0</text>
+<text x="491" y="275" text-anchor="start" font-size="17" fill="#a5bbd2" font-weight="500" >Releases</text>
+<text x="676" y="275" text-anchor="end" font-size="21" fill="#bb9bff" font-weight="650" >0</text>
+<text x="720" y="275" text-anchor="start" font-size="17" fill="#a5bbd2" font-weight="500" >Followers</text>
+<text x="905" y="275" text-anchor="end" font-size="21" fill="#bb9bff" font-weight="650" >2</text>
+<rect x="33" y="297" width="894" height="1" rx="0" fill="#304255"/>
+<text x="33" y="331" text-anchor="start" font-size="17" fill="#30e0f6" font-weight="600" >37 branches · 9 repos scanned</text>
+<text x="926" y="331" text-anchor="end" font-size="17" fill="#a5bbd2" font-weight="500" >49 public  /  208 private-only commits  ·  3 private repos</text>
+</svg>

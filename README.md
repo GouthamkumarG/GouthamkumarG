@@ -108,15 +108,23 @@ Currently available for **Junior AI Engineer** and **Full Stack Developer** role
 
 ## GitHub Stats
 
-<div align="center">
+<!-- dashboard:start -->
+<img width="100%" alt="257 unique commits, 8 repositories with commits, 54 pull requests, 53 merged, 75 days with commits." src=".github/profile/dashboard/overview.svg?v=48e472f7919f"/>
 
-<img width="49%" src=".github/profile/cards/stats.svg?v=c509abd5713c"/>
-<img width="49%" src=".github/profile/cards/streak.svg?v=67c49409e7ed"/>
+<img width="100%" alt="316 lifetime contributions · 2 day streak · 7 day record" src=".github/profile/dashboard/calendar.svg?v=d19f361f5235"/>
 
-<img width="49%" src=".github/profile/cards/languages.svg?v=fddf27626d38"/>
-<img width="49%" src=".github/profile/cards/activity.svg?v=b3e46296feeb"/>
+<img width="100%" alt="Languages by code size in original repositories" src=".github/profile/dashboard/languages.svg?v=645c2527ebf8"/>
 
-</div>
+<sub>Commits count once across accessible branches. The calendar includes private contributions and follows GitHub’s contribution rules. ¹ Closed issues are those I opened that are now closed.</sub>
+
+### Recent public work
+
+- [resilient-n8n-workflows](https://github.com/GouthamkumarG/resilient-n8n-workflows) · 16 Oct 2026
+- [CraftUML](https://github.com/GouthamkumarG/CraftUML) · 26 Sep 2026
+- [AI-meeting-notes-processor](https://github.com/GouthamkumarG/AI-meeting-notes-processor) · 04 Jun 2026
+
+<sub>[Refresh history](https://github.com/GouthamkumarG/GouthamkumarG/actions/workflows/stats.yml) · Project dates reflect my latest commits.</sub>
+<!-- dashboard:end -->
 
 <img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11eb-908a-139a6edaec5c.gif">
 
