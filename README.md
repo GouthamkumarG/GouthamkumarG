@@ -109,11 +109,11 @@ Currently available for **Junior AI Engineer** and **Full Stack Developer** role
 ## GitHub Stats
 
 <!-- dashboard:start -->
-<img width="100%" alt="258 unique commits, 8 repositories with commits, 54 pull requests, 53 merged, 75 days with commits." src=".github/profile/dashboard/overview.svg?v=19a402bc0e3c"/>
+<img width="100%" alt="259 unique commits, 8 repositories with commits, 55 pull requests, 54 merged, 75 days with commits." src=".github/profile/dashboard/overview.svg?v=04ed4678de3b"/>
 
-<img width="100%" alt="316 lifetime contributions · 2 day streak · 7 day record" src=".github/profile/dashboard/calendar.svg?v=d19f361f5235"/>
+<img width="100%" alt="319 lifetime contributions · 2 day streak · 7 day record" src=".github/profile/dashboard/calendar.svg?v=49b96d36d95c"/>
 
-<img width="100%" alt="Languages by code size in original repositories" src=".github/profile/dashboard/languages.svg?v=645c2527ebf8"/>
+<img width="100%" alt="Languages by code size in original repositories" src=".github/profile/dashboard/languages.svg?v=372caaec7d7e"/>
 
 <sub>Commits count once across accessible branches. The calendar includes private contributions and follows GitHub’s contribution rules. ¹ Closed issues are those I opened that are now closed.</sub>
 
