@@ -399,6 +399,7 @@ text{font-family:"Segoe UI",Arial,sans-serif}.num{font-variant-numeric:tabular-n
 <rect x="912" y="179" width="13" height="13" rx="3" fill="#128ba4"/>
 <rect x="912" y="195" width="13" height="13" rx="3" fill="#202d40"/>
 <rect x="912" y="211" width="13" height="13" rx="3" fill="#202d40"/>
+<rect x="912" y="227" width="13" height="13" rx="3" fill="#202d40"/>
 <text x="32" y="206" text-anchor="start" font-size="13" fill="#a5bbd2" font-weight="500" >Mon</text>
 <text x="32" y="238" text-anchor="start" font-size="13" fill="#a5bbd2" font-weight="500" >Wed</text>
 <text x="32" y="270" text-anchor="start" font-size="13" fill="#a5bbd2" font-weight="500" >Fri</text>
