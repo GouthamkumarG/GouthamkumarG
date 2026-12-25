@@ -111,7 +111,7 @@ Currently available for **Junior AI Engineer** and **Full Stack Developer** role
 <!-- dashboard:start -->
 <img width="100%" alt="259 unique commits, 8 repositories with commits, 55 pull requests, 54 merged, 75 days with commits." src=".github/profile/dashboard/overview.svg?v=04ed4678de3b"/>
 
-<img width="100%" alt="319 lifetime contributions · 0 day streak · 7 day record" src=".github/profile/dashboard/calendar.svg?v=8e60abf5dac8"/>
+<img width="100%" alt="319 lifetime contributions · 0 day streak · 7 day record" src=".github/profile/dashboard/calendar.svg?v=8034d0e20e50"/>
 
 <img width="100%" alt="Languages by code size in original repositories" src=".github/profile/dashboard/languages.svg?v=372caaec7d7e"/>
 
